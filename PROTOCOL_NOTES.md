@@ -32,9 +32,10 @@ our own Python, never RigSheet's own code/text.
 - Checksum = `sum(bytes[0:0x4C6]) & 0xFFFF`, big-endian, stored @0x4C6.
 - Device-owned / benign bytes — not real patch content, so excluded from
   write verification:
-  - 0x28–0x2D: PC-software-only version/checksum text stamp. Our upload
-    never transmits this; only Valeton's own desktop exporter writes it.
-    Export leaves it as whatever the skeleton file already has there.
+  - 0x28–0x2D: Valeton's PARM header (`MRAP 94 04`). Our upload never
+    transmits this. *Corrected 2026-12-12:* export did NOT leave the
+    skeleton's bytes here: a dump's first 6 bytes overwrote them, so files
+    lacked the header; see the last section.
   - 0x2E, 0x34, 0x90: slot-mirror bytes the device recomputes to reflect
     the actual target slot. Of the three, only 0x2E is also zeroed by
     Valeton's official exporter (confirmed via two independent real
@@ -2105,3 +2106,46 @@ treatment (that's about write-time/export-time handling, and this doesn't
 touch it) -- purely a mechanistic refinement of *why* these two offsets are
 unstable on a plain read. Full `--log-file` output from both runs reviewed
 directly; not retained in the repo itself, just this summary of them.
+
+## Fixes from the GP-200 & GP-50 Patch Manager, found on real hardware (2026-12-12)
+
+Brought over from `donpark2000/GP-200-GP-50-Patch-Manager` (journal
+2026-12-09 to 2026-12-12), where each was found and checked on a real
+GP-200 (firmware 1.8.0).
+
+- **Valeton's PARM header at 0x28.** Bytes 0x28-0x2D of every file Valeton's
+  editor writes are `4D 52 41 50 94 04`: the tag "PARM" (stored backwards,
+  as "TSRP" at 0x00 is) and the patch data's length, 0x494. A device dump
+  starts with `00 00 04 00 01 00`, the pedal's message header, and the
+  export's overlay at 0x28 put those 6 bytes over the header. Valeton's
+  editor can't import such a file: it crashed, or crashed after writing
+  junk into the slot (blank name, wrong Style), and then crashed on every
+  patch change until that slot was replaced. Restoring with this tool was
+  never affected (the upload starts at 0x2E). Why no test caught it: the
+  test dumps were cut from `.prst` files at 0x28, so they began with the
+  header and the overlay left it in place; a real dump never does.
+  **Fixed:** `build_prst_from_dump` puts the header back after the
+  overlay; `upload --debug` says when a file lacks it. An older export is
+  made importable by uploading it and exporting it again.
+  **Checked on the pedal:** an export of 60-A to 64-D with the fixed tool is
+  byte-identical, all 20 files and their names, to the web app's own backup
+  of the same slots, which Valeton's editor imports (2026-12-12).
+- **Style (0x3C) past Valeton's list.** Style indexes a 20-entry list
+  (0-11 named, Metal ... Acoustic; 12-19 User 1-8). The pedal keeps any
+  value and plays the patch, but with 20 or more on the pedal Valeton's
+  GP-200 software crashed, and kept crashing on start while that patch was
+  selected (one byte changed alone, 2026-12-09). Style changes no sound.
+  **Fixed:** `upload` and `apply-template` write such a patch with Style 0
+  ("-") and say so; the file itself isn't changed.
+- **A write cut by unplugging the pedal.** The web app kept writing for
+  103 s after the pedal was unplugged, and reported every patch as
+  written. Here, each remaining slot would retry `MAX_WRITE_ATTEMPTS` (10)
+  times, each waiting out its read timeouts, or the run ended in a
+  traceback if the send itself raised. **Fixed:** when a write raises or
+  its read-back gets no answer, the tool checks whether the pedal's ports
+  are still in the system's port list; if not, it stops at once: "Stopped:
+  the pedal was disconnected. 2 of 5 verified; 62C wasn't confirmed; the
+  rest were not written." A pedal that is there but slow to answer is
+  retried as before. **Not tried on the pedal:** that Windows drops an
+  unplugged pedal from the port list during a run (tested with a fake).
+

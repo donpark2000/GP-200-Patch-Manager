@@ -52,6 +52,8 @@ EXPORT NOTES:
   recomputes the checksum. Anything in the file before 0x28 (the magic,
   device and firmware fields) or beyond wherever the dump actually ends is
   left as the skeleton's own value, since a device read may not carry it.
+  The dump's first 6 bytes are the pedal's message header, not file
+  content: Valeton's PARM header goes back over them (see PARM_HEADER).
 
 Install once:
     pip install mido python-rtmidi
@@ -745,6 +747,53 @@ def prst_checksum(data: bytes) -> int:
     return sum(data[:CHECKSUM_OFF]) & 0xFFFF
 
 
+# Valeton's file header for the patch data, at 0x28-0x2D: the tag "PARM"
+# (stored as "MRAP", like "TSRP" at 0x00) and its length, 0x494, as in every
+# file Valeton's editor exports. A live dump's first 6 bytes (00 00 04 00 01
+# 00, the pedal's message header) land here in the overlay and used to
+# overwrite it, so every file this tool exported lacked it, and Valeton's
+# editor can't import such a file: it crashes, or writes junk into the slot
+# (found and confirmed on real hardware in the web app, 2026-12-10). The
+# upload starts at 0x2E (build_upload_image), so the pedal never sees these
+# bytes: older exports without the header still upload exactly the same.
+PARM_HEADER_OFF = 0x28
+PARM_HEADER = bytes([0x4D, 0x52, 0x41, 0x50, 0x94, 0x04])
+
+
+def has_parm_header(file_bytes: bytes) -> bool:
+    """True if the file has Valeton's PARM header at 0x28 (files from
+    Valeton's editor, and this tool's exports from 2026-12-12 on)."""
+    return bytes(file_bytes[PARM_HEADER_OFF:PARM_HEADER_OFF + len(PARM_HEADER)]) == PARM_HEADER
+
+
+# Style (0x3C): an index into Valeton's 20-entry list (Metal ... Acoustic,
+# then User 1-8). The pedal keeps any byte, but a value past the list makes
+# Valeton's GP-200 software crash whenever that patch is on the pedal, and
+# keep crashing on start while it's selected (found on real hardware,
+# 2026-12-09). Style changes no sound and shows only in Valeton's software,
+# so a value past the list is written as 0 ("-") and the user is told; the
+# file itself isn't changed.
+STYLE_OFF = 0x3C
+STYLE_COUNT = 20
+
+
+def style_reset_note(n: int) -> str:
+    return f"Style {n} isn't in Valeton's list (it crashes Valeton's editor); written as none."
+
+
+def reset_bad_style(file_bytes: bytes):
+    """Returns (bytes_to_write, old_style). For a Style past Valeton's list,
+    a copy with Style 0 and the checksum recomputed, and the old value;
+    otherwise the bytes unchanged and None."""
+    n = file_bytes[STYLE_OFF]
+    if n < STYLE_COUNT:
+        return file_bytes, None
+    out = bytearray(file_bytes)
+    out[STYLE_OFF] = 0
+    struct.pack_into(">H", out, CHECKSUM_OFF, prst_checksum(out))
+    return bytes(out), n
+
+
 def prst_file_name(file_bytes: bytes) -> str:
     """The patch name stored in a .prst file on disk (offset 0x44, 16 bytes,
     NUL-terminated ASCII) -- used to sanity-check a write against what the
@@ -855,6 +904,9 @@ def build_prst_from_dump(decoded: bytes, name: str, skeleton_bytes, debug: bool 
     end = min(CONTENT_FILE_START + len(decoded), CHECKSUM_OFF)
     overlay_len = end - CONTENT_FILE_START
     out[CONTENT_FILE_START:end] = decoded[:overlay_len]
+    # Put Valeton's PARM header back over the dump's first 6 bytes (see
+    # PARM_HEADER): without it Valeton's editor can't import the file.
+    out[PARM_HEADER_OFF:PARM_HEADER_OFF + len(PARM_HEADER)] = PARM_HEADER
     if debug:
         print(f"  (overlaid {overlay_len} of {len(decoded)} dump bytes onto the skeleton; "
               f"anything beyond byte {end} in the file keeps the skeleton's own value)")
@@ -922,11 +974,10 @@ STUDIO_ADDITIONAL_ZEROED_OFFSETS = frozenset(
 # that a correct write is NOT expected to reproduce, so verification ignores
 # them rather than flagging false failures. All three categories were mapped
 # empirically this session, comparing real hardware round trips byte-for-byte:
-#   - 0x28-0x2D: a short stamp (seen as literal text like `MRAP...` plus a
-#     couple of bytes) that only the Valeton desktop app's own exporter
-#     writes -- our upload payload never includes or transmits this range at
-#     all (see build_upload_image's CONTENT_START=0x2E), so it can never
-#     match whatever the source file happened to have there.
+#   - 0x28-0x2D: Valeton's PARM header (see PARM_HEADER; first taken for a
+#     "short stamp"). Our upload payload never includes or transmits this
+#     range at all (see build_upload_image's CONTENT_START=0x2E), so the
+#     pedal never stores it; a file may or may not have it.
 #   - 0x2E, 0x34, 0x90: the slot-mirror bytes -- correctly expected to change
 #     to the NEW target slot, not stay equal to the source file's own.
 #   - TAIL_BLOCK_FILE_OFFSETS (see above): fields RigSheet's own
@@ -1268,6 +1319,7 @@ class Device:
         in_name = self._match(ins, port_substr)
         out_name = self._match(outs, port_substr)
         print(f"Connecting: in={in_name!r}  out={out_name!r}")
+        self.in_name, self.out_name = in_name, out_name
         self.inport = mido.open_input(in_name)
         self.outport = mido.open_output(out_name)
         self._handshake()
@@ -1312,8 +1364,22 @@ class Device:
         sys.exit(f"Multiple ports matched; re-run with --port and one of: {matches}")
 
     def close(self):
-        self.inport.close()
-        self.outport.close()
+        # A port whose device was unplugged may refuse to close; the run is
+        # over either way, so that mustn't hide its result.
+        for port in (self.inport, self.outport):
+            try:
+                port.close()
+            except Exception as e:
+                self._dbg(f"warning: closing {port.name!r} failed ({e})")
+
+    def port_present(self) -> bool:
+        """Whether the pedal's ports are still in the system's MIDI port
+        list: False once it's been unplugged (or switched off)."""
+        try:
+            return self.in_name in mido.get_input_names() and self.out_name in mido.get_output_names()
+        except Exception as e:
+            self._dbg(f"warning: couldn't list MIDI ports ({e})")
+            return True  # don't stop a run on a listing glitch alone
 
     def send(self, full_msg: bytes):
         self._dbg(f"-> {_describe(full_msg)}")
@@ -2091,6 +2157,19 @@ def do_write(dev: Device, slot: int, file_bytes: bytes, currently_active, method
 
 MAX_WRITE_ATTEMPTS = 10
 
+
+class PedalGone(Exception):
+    """The pedal's MIDI port disappeared during a write (unplugged or
+    switched off). Raised so a run stops there instead of retrying every
+    remaining slot against a pedal that isn't there: each attempt waits out
+    its read timeouts, MAX_WRITE_ATTEMPTS times a slot (the same fault was
+    found in the web app on real hardware, 2026-12-11)."""
+
+
+def _pedal_gone(dev) -> bool:
+    present = getattr(dev, "port_present", None)
+    return present is not None and not present()
+
 def write_and_verify(dev: Device, slot: int, file_bytes: bytes, method: str, commit: bool,
                       skeleton_bytes):
     """Write a slot, then fully verify it (see Device.verify_write_full), and
@@ -2116,10 +2195,19 @@ def write_and_verify(dev: Device, slot: int, file_bytes: bytes, method: str, com
     useful for saving the exact failed state to disk on a final failure."""
     mismatches, name, roundtrip = [], None, None
     for attempt in range(1, MAX_WRITE_ATTEMPTS + 1):
-        do_write(dev, slot, file_bytes, None, method, commit)
+        try:
+            do_write(dev, slot, file_bytes, None, method, commit)
+        except Exception:
+            if _pedal_gone(dev):
+                raise PedalGone() from None
+            raise
         ok, mismatches, name, roundtrip = dev.verify_write_full(slot, file_bytes, skeleton_bytes)
         if ok:
             return True, [], name, attempt, roundtrip
+        # No answer at all to the read-back: stop at once if the pedal is
+        # gone, rather than retrying into nothing.
+        if mismatches is None and _pedal_gone(dev):
+            raise PedalGone()
         if attempt < MAX_WRITE_ATTEMPTS:
             n = len(mismatches) if mismatches else "?"
             detail = _format_mismatches(mismatches) if mismatches else f"    {name}"
@@ -2131,6 +2219,56 @@ def write_and_verify(dev: Device, slot: int, file_bytes: bytes, method: str, com
                   f"{MAX_WRITE_ATTEMPTS} -- retrying the write...\n{detail}")
             time.sleep(0.5)
     return False, (mismatches or []), name, MAX_WRITE_ATTEMPTS, roundtrip
+
+
+def _write_slots(dev, jobs, args, skeleton):
+    """The write loop `upload` and `apply-template` share. `jobs` is a list
+    of (heading, slot, file_bytes). Confirms each overwrite, writes and
+    verifies, and stops at once if the pedal is unplugged (PedalGone).
+    Exits non-zero with a summary on any failure or a stop."""
+    failures, verified, stopped_at, total = [], 0, None, len(jobs)
+    try:
+        for heading, slot, file_bytes in jobs:
+            label = slot_to_label(slot)
+            print(heading)
+            if not confirm_overwrite(dev, slot, args.force):
+                print("  skipped")
+                continue
+            try:
+                ok, mismatches, actual, attempts, roundtrip = write_and_verify(
+                    dev, slot, file_bytes, args.method, args.commit, skeleton)
+            except PedalGone:
+                stopped_at = label
+                print(f"  {label}: the pedal was disconnected during this write")
+                break
+            if ok:
+                verified += 1
+                attempt_note = "" if attempts == 1 else f", took {attempts} attempts"
+                print(f"  verified byte-for-byte{attempt_note}: now reads {actual!r}")
+            else:
+                print_failure_diagnostics(slot, mismatches, actual, args.method, args.commit,
+                                           attempts, roundtrip)
+                failures.append(label)
+            # A little breathing room before hammering the device with the
+            # next slot's write burst -- cheap insurance for long bulk runs,
+            # on top of write_and_verify's own retry logic.
+            time.sleep(0.3)
+    finally:
+        dev.close()
+    failed = f"; {len(failures)} slot(s) failed verification: {', '.join(failures)}" if failures else ""
+    if stopped_at:
+        sys.exit(f"Stopped: the pedal was disconnected. {verified} of {total} verified{failed}; "
+                 f"{stopped_at} wasn't confirmed; the rest were not written.")
+    if failures:
+        sys.exit(f"{len(failures)} slot(s) failed verification: {', '.join(failures)}")
+
+
+def _style_checked(label: str, file_bytes: bytes) -> bytes:
+    """The bytes to write: a Style past Valeton's list written as 0, said."""
+    data, style = reset_bad_style(file_bytes)
+    if style is not None:
+        print(f"  {label}: {style_reset_note(style)}")
+    return data
 
 
 def _format_mismatches(mismatches, limit=6):
@@ -2327,38 +2465,23 @@ def cmd_upload(args):
     start = label_to_slot(slot_arg)  # validate before opening the connection
     sources = expand_import_sources(file_args)  # plain .prst list, or one .zip unpacked
     skeleton = _resolve_verify_skeleton()
+    # Planned before connecting, as before: which file goes where.
+    jobs = []
+    for i, (fname, file_bytes) in enumerate(sources):
+        slot = start + i
+        if slot >= TOTAL_SLOTS:
+            print(f"  stopping: ran out of slots after {slot_to_label(slot - 1)}")
+            break
+        if len(file_bytes) != PRST_LEN or file_bytes[0:4] != b"TSRP":
+            print(f"  skipping {fname}: not a valid .prst file")
+            continue
+        label = slot_to_label(slot)
+        if args.debug and not has_parm_header(file_bytes):
+            print(f"  ({fname} has no PARM header at 0x28: uploaded the same, since the upload "
+                  "never sends those bytes; Valeton's editor can't import such a file)")
+        jobs.append((f"{fname} -> {label}", slot, _style_checked(label, file_bytes)))
     dev = Device(args.port, debug=args.debug)
-    failures = []
-    try:
-        for i, (fname, file_bytes) in enumerate(sources):
-            slot = start + i
-            if slot >= TOTAL_SLOTS:
-                print(f"  stopping: ran out of slots after {slot_to_label(slot - 1)}")
-                break
-            if len(file_bytes) != PRST_LEN or file_bytes[0:4] != b"TSRP":
-                print(f"  skipping {fname}: not a valid .prst file")
-                continue
-            print(f"{fname} -> {slot_to_label(slot)}")
-            if not confirm_overwrite(dev, slot, args.force):
-                print("  skipped")
-                continue
-            ok, mismatches, actual, attempts, roundtrip = write_and_verify(
-                dev, slot, file_bytes, args.method, args.commit, skeleton)
-            if ok:
-                attempt_note = "" if attempts == 1 else f", took {attempts} attempts"
-                print(f"  verified byte-for-byte{attempt_note}: now reads {actual!r}")
-            else:
-                print_failure_diagnostics(slot, mismatches, actual, args.method, args.commit,
-                                           attempts, roundtrip)
-                failures.append(slot_to_label(slot))
-            # A little breathing room before hammering the device with the
-            # next slot's write burst -- cheap insurance for long bulk runs,
-            # on top of write_and_verify's own retry logic.
-            time.sleep(0.3)
-    finally:
-        dev.close()
-    if failures:
-        sys.exit(f"{len(failures)} slot(s) failed verification: {', '.join(failures)}")
+    _write_slots(dev, jobs, args, skeleton)
 
 
 def cmd_apply_template(args):
@@ -2367,29 +2490,11 @@ def cmd_apply_template(args):
         sys.exit(f"{args.file} is not a valid .prst file")
     skeleton = _resolve_verify_skeleton()
     slots = parse_slot_range(args.start, args.end)  # validate before opening the connection
+    data, style = reset_bad_style(file_bytes)
+    if style is not None:  # said once, for the whole range
+        print(f"{args.file}: {style_reset_note(style)}")
     dev = Device(args.port, debug=args.debug)
-    failures = []
-    try:
-        for slot in slots:
-            label = slot_to_label(slot)
-            print(f"{label}")
-            if not confirm_overwrite(dev, slot, args.force):
-                print("  skipped")
-                continue
-            ok, mismatches, actual, attempts, roundtrip = write_and_verify(
-                dev, slot, file_bytes, args.method, args.commit, skeleton)
-            if ok:
-                attempt_note = "" if attempts == 1 else f", took {attempts} attempts"
-                print(f"  verified byte-for-byte{attempt_note}: now reads {actual!r}")
-            else:
-                print_failure_diagnostics(slot, mismatches, actual, args.method, args.commit,
-                                           attempts, roundtrip)
-                failures.append(label)
-            time.sleep(0.3)
-    finally:
-        dev.close()
-    if failures:
-        sys.exit(f"{len(failures)} slot(s) failed verification: {', '.join(failures)}")
+    _write_slots(dev, [(slot_to_label(s), s, data) for s in slots], args, skeleton)
 
 
 def cmd_diag_write(args):

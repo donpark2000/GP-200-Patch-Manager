@@ -44,9 +44,10 @@ A `.prst` file is 1224 bytes, laid out as follows.
 |---|---|---|
 | 0x00 | Magic `TSRP` | 4 bytes |
 | 0x1C–0x1F | Per-export nonce/counter | Genuinely dynamic every export; no fixed or "correct" value to reproduce |
-| 0x28–0x2D | PC-software version/checksum stamp | Only ever written by Valeton's own desktop exporter; never transmitted or expected on a device write |
+| 0x28–0x2D | Valeton's PARM header: `MRAP 94 04` (the tag "PARM" and the data length, 0x494) | In every file Valeton's editor writes, and required for it to import one; never transmitted or expected on a device write. A device dump's first 6 bytes (`00 00 04 00 01 00`) are the pedal's message header and must not be overlaid here (see PROTOCOL_NOTES.md, 2026-12-12) |
 | 0x2E | Slot-mirror byte | See "Slot-mirror and dead bytes" below |
 | 0x34 | Slot-mirror byte | See below |
+| 0x3C | Style | Index into Valeton's 20-entry list (0-11 named, 12-19 User 1-8); 20 or more crashes Valeton's editor, so it's written as 0 |
 | 0x3E, 0x40 | Zeroed on official export | See "Export-only zeroed fields" below |
 | 0x43 | Dead byte | Always 0x00 on the device; see "Dead bytes" below |
 | 0x44 | Patch name | 16 bytes |
@@ -268,9 +269,9 @@ they should not be merged into one "ignore list":
 1. **Fields the device legitimately recomputes to a new, patch-specific
    value.** These are correctly expected to differ from the source file,
    because the whole point of a write is to change them:
-   - The PC-software version/checksum stamp (0x28–0x2D) — never
-     transmitted by this kind of write at all, so it can never match
-     whatever the source file happened to have there.
+   - Valeton's PARM header (0x28–0x2D) — never transmitted by this kind
+     of write at all, so a write can't change it (the device never stores
+     it).
    - The three slot-mirror bytes (0x2E, 0x34, 0x90) — expected to reflect
      the *new* target slot, not the source file's.
    - The tail block (file offset 1120, the 8×12-byte region, meaningful
@@ -377,7 +378,7 @@ bytes) rather than producing a confident-but-wrong display string.
 | Offset(s) | Category | Rule |
 |---|---|---|
 | 0x1C–0x1F | Per-export nonce | No fixed value; don't try to reproduce it |
-| 0x28–0x2D | Version/checksum stamp | Exporter-only; never sent on write |
+| 0x28–0x2D | PARM header | `MRAP 94 04` in every file; never sent on write |
 | 0x2E | Slot-mirror (export-zeroed) | Device-recomputed on write; zeroed by official export |
 | 0x34, 0x90 | Slot-mirror | Device-recomputed on write; carries real slot value on export |
 | 0x3E, 0x40 | Export-only zeroed | Real value on raw read; official export always shows 0x00 |
