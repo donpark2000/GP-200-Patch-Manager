@@ -11,17 +11,18 @@ up your whole bank, push a collection of patches onto a fresh device, or pull
 one patch back down, this is a lightweight way to do it without a full
 editor.
 
-**Most people should use the web version instead:
-[GP-200 Patch Manager Web](https://donpark2000.github.io/GP-200-Patch-Manager-Web/)**
-([source](https://github.com/donpark2000/GP-200-Patch-Manager-Web)). It
-does the same backup and restore in Chrome or Edge, with nothing to
-install, and it's much faster: a full restore of all 256 slots takes about
-30 seconds there, against about 8 minutes here. The speed comes from what
-building these two tools taught us about the pedal (see
-[LESSONS.md](https://github.com/donpark2000/GP-200-Patch-Manager-Web/blob/main/LESSONS.md));
-those changes haven't been brought back to this command-line version. Use
-this one when you need a command line, for example to run backups from a
-script.
+## No further development
+
+No further development or bug fixing is planned for this tool. It has been
+superseded by the **[GP-200 & GP-50 Patch Manager](https://github.com/donpark2000/GP-200-GP-50-Patch-Manager)**, a web app
+that backs up and restores patches on the GP-200 and the GP-50 and copies
+them between the two ([open it](https://donpark2000.github.io/GP-200-GP-50-Patch-Manager/): Chrome or Edge, nothing to
+install). It's also much faster: a full restore of all 256 slots takes
+about 30 seconds there, against about 8 minutes here.
+
+This tool stays here as it is. You're welcome to use it, for example to
+run backups from a script, and to open issues, but there are no plans to
+change it.
 
 ## Download
 
@@ -58,7 +59,9 @@ expected once real hardware got involved.
 
 - **Read/export path**: tested and trustworthy against real hardware. A
   full `export --all` matches the web version's backup of the same pedal
-  byte for byte, all 256 slots.
+  byte for byte, all 256 slots. Exports made before 2026-12-12 lack the
+  header Valeton's editor needs to import a file (this tool still uploads
+  them as before); upload one and export it again to fix it.
 - **Write path**: the default `--method flash` (chunk upload) is confirmed
   on real hardware since its addressing fix (found by cross-checking
   against a second, independent reverse-engineering of the protocol).
@@ -72,9 +75,8 @@ expected once real hardware got involved.
   affecting a few effect parameter types, so use the default. See
   `PROTOCOL_NOTES.md` for the evidence behind each of these.
 
-This is an actively evolving personal project, not a finished product --
-`PROTOCOL_NOTES.md` tracks what's confirmed, what's still open, and the
-evidence behind each finding.
+`PROTOCOL_NOTES.md` records what's confirmed and the evidence behind each
+finding; its last section has the final fixes (2026-12-12).
 
 ## Known limitations
 
@@ -185,19 +187,13 @@ second, independent reverse-engineering in [RigSheet](https://github.com/ricardo
 
 ## Roadmap
 
-- Confirm the macOS build actually runs on a real Mac (untested so far --
-  see [Download](#download)).
-- Proper versioned releases (`v0.1.0`, etc.) once the project is stable
-  enough to mean something by a version number, rather than just the
-  rolling "latest" build every push produces today.
-
-Not planned: bringing the web version's faster restore back to this tool
-(see the note at the top). Ask in an issue if you need it here.
+None: see [No further development](#no-further-development). The macOS
+build has never been tried on a real Mac.
 
 ## Contributing / Issues
 
-Bug reports, real-hardware test results, and pull requests are all welcome
-via [GitHub Issues](../../issues).
+Issues are welcome via [GitHub Issues](../../issues), but no further
+development is planned (see [No further development](#no-further-development)).
 
 ## License
 

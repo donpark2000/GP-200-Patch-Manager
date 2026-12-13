@@ -67,7 +67,7 @@ our own Python, never RigSheet's own code/text.
   copy into our skeleton to match Valeton more closely. Two independent
   Valeton Desktop exports of the exact same untouched patch (2026-09-27)
   differed ONLY here (and in the trailing checksum) — everything else,
-  including the 0x28–0x2D stamp, was identical between the two. Purpose
+  including 0x28–0x2D (Valeton's PARM header), was identical between the two. Purpose
   unknown (a per-export nonce, timestamp, or counter of some kind); not
   investigated further since it's outside the range any device dump or our
   own upload ever touches, and even Valeton's own tool doesn't reproduce it
@@ -518,7 +518,10 @@ investigated so far, in the order considered:
    Valeton export files: after this fix, the only remaining differences
    between our export and Valeton's are the already-understood, unavoidable
    ones -- the dynamic 0x1C-0x1F header region and the Valeton-only 0x28-0x2D
-   stamp (plus the checksum, which trails both).
+   stamp (plus the checksum, which trails both). *Correction, 2026-12-12:*
+   0x28-0x2D was not avoidable: it is Valeton's PARM header, which our
+   exports lacked, and without it Valeton's editor can't import a file.
+   Fixed; see the last section.
 
    **Confirmed on a SECOND, different patch and slot (2026-09-27):** a
    Valeton export and our own tool's export of 18-D "Demo Shimmer" (a
