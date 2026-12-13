@@ -106,10 +106,28 @@ jobs:
           cp dist-all/gp200-windows-latest/gp200.exe release-assets/gp200-windows.exe
           cp dist-all/gp200-ubuntu-22.04/gp200      release-assets/gp200-linux
           cp dist-all/gp200-macos-latest/gp200      release-assets/gp200-macos
+      - name: Move the "latest" tag to this commit; remake the release
+        # The release step below only creates the tag when it doesn't exist,
+        # and only edits a release that exists. So the tag (and the release
+        # page's "Source code" downloads) and the release's date stayed at
+        # the first publish, September 2026, while the executables were
+        # replaced on every push (found 2026-12-12). Point the tag at the
+        # commit these executables came from, and delete the release so the
+        # next step makes it afresh, dated now. Same tag name, so links to
+        # releases/tag/latest and releases/download/latest/... keep working.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --repo "${{ github.repository }}" --yes || true
+          gh api -X PATCH "repos/${{ github.repository }}/git/refs/tags/latest" \
+              -f sha="${{ github.sha }}" -F force=true \
+            || gh api -X POST "repos/${{ github.repository }}/git/refs" \
+              -f ref=refs/tags/latest -f sha="${{ github.sha }}"
       - name: Publish/update the rolling "latest" release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
+          target_commitish: ${{ github.sha }}
           name: "Latest build (auto-updated)"
           prerelease: true
           body: |
